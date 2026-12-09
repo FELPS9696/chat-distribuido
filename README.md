@@ -24,7 +24,9 @@ Clientes (navegador / curl)
 | Python | 3.12 (imagem `python:3.12-slim`) |
 | Flask / redis-py / gunicorn | 3.0.3 / 5.0.8 / 22.0.0 (ver `requirements.txt`) |
 | Redis | 7.2 (`redis:7.2-alpine`) |
-| Docker / kind / kubectl / Kubernetes | **preencher** com `docker --version`, `kind version`, `kubectl version` |
+| Docker | 29.10.1 |
+| kind | v0.33.0 (Go 1.26.7) |
+| kubectl (cliente) | v1.36.1 |
 
 ## Como rodar
 
