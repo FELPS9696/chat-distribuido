@@ -5,7 +5,7 @@ import uuid
 from pathlib import Path
 
 import redis
-from flask import Blueprint, Response, current_app, jsonify, request, send_file
+from flask import Blueprint, Response, current_app, jsonify, request, send_file, stream_with_context
 
 from . import keys
 from .hub import RESYNC
@@ -279,5 +279,5 @@ def events(rid):
         finally:
             s.hub.unsubscribe(rid, q)
 
-    return Response(stream(last), mimetype="text/event-stream",
+    return Response(stream_with_context(stream(last)), mimetype="text/event-stream",
                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
