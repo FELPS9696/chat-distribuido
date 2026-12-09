@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: chat-config
+data:
+  REDIS_URL: "redis://redis:6379/0"   # nome do Service do Redis (DNS do cluster)
+  HISTORY_SIZE: "200"
+  PRESENCE_TTL: "30"
+  REAPER_INTERVAL: "5"
+  IDEMPOTENCY_TTL: "86400"

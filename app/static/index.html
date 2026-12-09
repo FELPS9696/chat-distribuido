@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat distribuído</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --line:#dde1e6; --fg:#1d2330; --muted:#6b7280; --acc:#2563eb; --me:#e8f0fe; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12151c; --card:#1b2030; --line:#2c3347; --fg:#e6e9f0; --muted:#97a0b3; --acc:#6ea0ff; --me:#22304f; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--fg); height:100vh; display:flex; flex-direction:column; }
+  header { padding:10px 16px; display:flex; gap:16px; align-items:center; border-bottom:1px solid var(--line); background:var(--card); }
+  header h1 { font-size:17px; margin:0; flex:1; }
+  .badge { font-size:12px; padding:2px 8px; border-radius:99px; border:1px solid var(--line); color:var(--muted); }
+  .badge.ok { color:#16a34a; border-color:#16a34a; } .badge.bad { color:#dc2626; border-color:#dc2626; }
+  main { flex:1; display:grid; grid-template-columns:240px 1fr 200px; gap:12px; padding:12px; min-height:0; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; display:flex; flex-direction:column; min-height:0; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:12px 0 6px; }
+  h2:first-child { margin-top:0; }
+  input, button { font:inherit; color:inherit; }
+  input { width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:6px; background:transparent; }
+  button { padding:7px 12px; border:1px solid var(--acc); background:var(--acc); color:#fff; border-radius:6px; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--acc); padding:2px 8px; font-size:12px; }
+  form { display:flex; gap:6px; }
+  ul { list-style:none; margin:0; padding:0; overflow:auto; }
+  #rooms li { padding:7px 9px; border-radius:6px; cursor:pointer; display:flex; justify-content:space-between; }
+  #rooms li:hover, #rooms li.sel { background:var(--me); }
+  #rooms small { color:var(--muted); }
+  #messages { flex:1; overflow:auto; display:flex; flex-direction:column; gap:6px; padding:4px 2px 8px; }
+  .msg { max-width:80%; padding:6px 10px; border-radius:8px; border:1px solid var(--line); word-break:break-word; }
+  .msg.mine { align-self:flex-end; background:var(--me); }
+  .msg .meta { font-size:12px; color:var(--muted); display:flex; gap:8px; align-items:center; }
+  .msg.deleted .text { color:var(--muted); font-style:italic; }
+  #online li { padding:3px 0; } #online li::before { content:"● "; color:#16a34a; }
+  .hint { color:var(--muted); font-size:13px; }
+  @media (max-width: 800px) { main { grid-template-columns:1fr; overflow:auto; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>💬 Chat distribuído</h1>
+  <span class="badge" id="instance" title="Réplica (Pod) que atende o seu stream SSE">réplica: —</span>
+  <span class="badge" id="conn">desconectado</span>
+</header>
+<main>
+  <section class="panel">
+    <h2>Seu nome</h2>
+    <input id="user" maxlength="32" placeholder="ex.: alice">
+    <h2>Salas</h2>
+    <form id="newRoom"><input id="roomName" maxlength="60" placeholder="Nova sala"><button>Criar</button></form>
+    <ul id="rooms" style="margin-top:8px"></ul>
+  </section>
+
+  <section class="panel">
+    <h2 id="roomTitle">Escolha ou crie uma sala</h2>
+    <div id="messages"><p class="hint">As mensagens chegam em tempo real via SSE, mesmo que os usuários estejam em réplicas diferentes.</p></div>
+    <form id="send"><input id="text" maxlength="2000" placeholder="Digite uma mensagem…" autocomplete="off" disabled><button disabled>Enviar</button></form>
+  </section>
+
+  <section class="panel">
+    <h2>Online na sala</h2>
+    <ul id="online"></ul>
+  </section>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const HEARTBEAT_MS = 10000;
+let room = null, es = null, hbTimer = null, lastId = 0, online = new Set();
+
+const userInput = $('#user');
+userInput.value = sessionStorage.getItem('chat-user') || '';
+userInput.addEventListener('input', () => sessionStorage.setItem('chat-user', userInput.value.trim()));
+const me = () => userInput.value.trim();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID()
+  : 'k-' + Date.now() + '-' + Math.random().toString(16).slice(2));
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, opts);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(body.error || res.statusText); e.status = res.status; throw e; }
+  return body;
+}
+const jsonPost = (path, data, headers = {}) =>
+  api(path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(data) });
+
+/* ---------------------------------------------------------------- salas */
+async function loadRooms() {
+  try {
+    const { rooms } = await api('/rooms');
+    const ul = $('#rooms'); ul.innerHTML = '';
+    for (const r of rooms) {
+      const li = document.createElement('li');
+      li.className = room && room.id === r.id ? 'sel' : '';
+      li.innerHTML = '<span></span><small></small>';
+      li.firstChild.textContent = r.name; li.lastChild.textContent = r.id;
+      li.onclick = () => join(r);
+      ul.appendChild(li);
+    }
+  } catch (e) { /* ignora; tenta de novo no próximo ciclo */ }
+}
+$('#newRoom').onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $('#roomName').value.trim(); if (!name) return;
+  try { const r = await jsonPost('/rooms', { name }); $('#roomName').value = ''; await loadRooms(); join(r); }
+  catch (err) { alert(err.message); }
+};
+
+/* ---------------------------------------------------------------- entrar na sala */
+function setConn(text, cls) { const b = $('#conn'); b.textContent = text; b.className = 'badge ' + (cls || ''); }
+
+function join(r) {
+  if (!me()) { alert('Informe o seu nome primeiro.'); userInput.focus(); return; }
+  leave();
+  room = r; lastId = 0; online = new Set();
+  $('#roomTitle').textContent = r.name + '  (' + r.id + ')';
+  $('#messages').innerHTML = '';
+  $('#text').disabled = false; $('#send button').disabled = false; $('#text').focus();
+  renderOnline(); loadRooms();
+
+  // O navegador reenvia Last-Event-ID automaticamente ao reconectar; o servidor refaz o replay.
+  es = new EventSource('/rooms/' + r.id + '/events');
+  es.onopen = () => setConn('conectado', 'ok');
+  es.onerror = () => setConn('reconectando…', 'bad');
+  es.addEventListener('message', onMessageEvent);
+  es.addEventListener('delete', onMessageEvent);
+  es.addEventListener('presence', onPresence);
+
+  beat(); hbTimer = setInterval(beat, HEARTBEAT_MS);
+}
+function leave() {
+  if (es) es.close(); es = null;
+  clearInterval(hbTimer); hbTimer = null; room = null;
+  setConn('desconectado');
+}
+async function beat() {
+  if (!room) return;
+  try { await jsonPost('/rooms/' + room.id + '/heartbeat', { user: me() }); } catch (e) {}
+}
+
+/* ---------------------------------------------------------------- eventos SSE */
+function onMessageEvent(e) {
+  const id = Number(e.lastEventId);
+  if (id <= lastId) return;                 // já recebido (duplicado / replay)
+  lastId = id;
+  upsert(JSON.parse(e.data));
+}
+function onPresence(e) {
+  const d = JSON.parse(e.data);
+  if (d.snapshot) { online = new Set(d.users); if (d.instance) $('#instance').textContent = 'réplica: ' + d.instance; }
+  else if (d.status === 'online') online.add(d.user);
+  else online.delete(d.user);
+  renderOnline();
+}
+function renderOnline() {
+  const ul = $('#online'); ul.innerHTML = '';
+  [...online].sort().forEach((u) => { const li = document.createElement('li'); li.textContent = u; ul.appendChild(li); });
+}
+
+/* ---------------------------------------------------------------- mensagens */
+function upsert(m) {
+  const box = $('#messages');
+  const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  let el = box.querySelector('[data-id="' + m.id + '"]');
+  if (!el) {
+    el = document.createElement('div'); el.dataset.id = m.id; el.dataset.seq = m.seq;
+    // mantém a ordem por sequência (o replay vem ordenado por evento, não por seq)
+    let ref = null;
+    for (const c of box.children) if (Number(c.dataset.seq) > m.seq) { ref = c; break; }
+    box.insertBefore(el, ref);
+  }
+  el.className = 'msg' + (m.user === me() ? ' mine' : '') + (m.deleted ? ' deleted' : '');
+  el.innerHTML = '<div class="meta"><b></b><span></span><span class="act"></span></div><div class="text"></div>';
+  el.querySelector('b').textContent = m.user;
+  el.querySelector('.meta span').textContent = new Date(m.ts).toLocaleTimeString();
+  el.querySelector('.text').textContent = m.deleted ? 'mensagem apagada' : m.text;
+  if (!m.deleted && m.user === me()) {
+    const b = document.createElement('button'); b.className = 'ghost'; b.textContent = 'apagar';
+    b.onclick = () => del(m.id);
+    el.querySelector('.act').appendChild(b);
+  }
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+async function del(id) {
+  try { await api('/rooms/' + room.id + '/messages/' + id + '?user=' + encodeURIComponent(me()), { method: 'DELETE' }); }
+  catch (e) { alert(e.message); }
+}
+
+/* Envio com Idempotency-Key: a mesma chave é reutilizada nas retentativas,
+   então repetir o POST em rede ruim nunca cria mensagem duplicada. */
+async function sendMessage(text) {
+  const key = uuid();
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try { return await jsonPost('/rooms/' + room.id + '/messages', { user: me(), text }, { 'Idempotency-Key': key }); }
+    catch (e) { if (e.status && e.status < 500) throw e; await sleep(400 * 2 ** attempt); }
+  }
+  throw new Error('não foi possível enviar');
+}
+$('#send').onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $('#text').value.trim(); if (!text || !room) return;
+  $('#text').value = '';
+  try { await sendMessage(text); } catch (err) { alert(err.message); $('#text').value = text; }
+};
+
+loadRooms(); setInterval(loadRooms, 10000);
+</script>
+</body>
+</html>

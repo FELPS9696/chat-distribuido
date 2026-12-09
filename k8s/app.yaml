@@ -1,0 +1,53 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chat
+  labels: { app: chat }
+spec:
+  replicas: 2                       # o HPA assume o controle a partir daqui
+  selector:
+    matchLabels: { app: chat }
+  template:
+    metadata:
+      labels: { app: chat }
+    spec:
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:    # tenta espalhar as réplicas entre os nós
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app: chat }
+      containers:
+        - name: chat
+          image: chat-app:1.0
+          imagePullPolicy: IfNotPresent     # imagem carregada com `kind load`
+          ports: [{ containerPort: 5000 }]
+          envFrom:
+            - configMapRef: { name: chat-config }
+          env:
+            - name: INSTANCE                # nome do Pod, exibido na UI/SSE
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          readinessProbe:                   # só recebe tráfego se alcança o Redis
+            httpGet: { path: /readyz, port: 5000 }
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:                    # reinicia se o processo travar (não olha o Redis)
+            httpGet: { path: /healthz, port: 5000 }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }   # requests.cpu é a base do HPA
+            limits: { cpu: 500m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chat
+spec:
+  type: NodePort
+  selector: { app: chat }
+  ports:
+    - port: 80
+      targetPort: 5000
+      nodePort: 30080

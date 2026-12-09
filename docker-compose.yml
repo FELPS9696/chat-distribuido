@@ -1,0 +1,18 @@
+# Validação local antes do Kubernetes: duas réplicas (5001 e 5002) + um Redis.
+services:
+  redis:
+    image: redis:7.2-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["6379:6379"]
+  app1:
+    build: .
+    image: chat-app:1.0
+    environment: { REDIS_URL: "redis://redis:6379/0", INSTANCE: app1 }
+    ports: ["5001:5000"]
+    depends_on: [redis]
+  app2:
+    build: .
+    image: chat-app:1.0
+    environment: { REDIS_URL: "redis://redis:6379/0", INSTANCE: app2 }
+    ports: ["5002:5000"]
+    depends_on: [redis]
